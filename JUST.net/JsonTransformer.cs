@@ -105,9 +105,8 @@ namespace JUST
 
         public JToken Transform(JObject transformer, JToken input)
         {
-            Context.Input = input;
             var parentToken = (JToken)transformer;
-            State state = new State(transformer, Context.Input, _levelCounter);
+            State state = new State(transformer, input);
             RecursiveEvaluate(ref parentToken, state);
             return parentToken;
         }
@@ -124,61 +123,40 @@ namespace JUST
 
             JEnumerable<JToken> tokens = parentToken.Children();
 
-            List<JToken> selectedTokens = null;
-            Dictionary<string, JToken> tokensToReplace = null;
-            List<JToken> tokensToDelete = null;
-
-            List<string> loopProperties = null;
-            List<string> scopeProperties = null;
-            List<string> condProps = null;
-            JArray arrayToForm = null;
-            JObject dictToForm = null;
-            JObject scopeToForm = null;
-            List<JToken> tokenToForm = null;
-            List<JToken> tokensToAdd = null;
-
-            bool isLoop = false;
-            bool isBulk = false;
-            bool isScope = false;
-
+            TransformHelper helper = new TransformHelper();
             foreach (JToken childToken in tokens)
             {
-                ParseToken(ref parentToken, state, ref selectedTokens, ref tokensToReplace, ref tokensToDelete, ref loopProperties, ref condProps, ref arrayToForm, ref dictToForm, ref scopeProperties, ref scopeToForm, ref tokenToForm, ref tokensToAdd, ref isLoop, ref isBulk, ref isScope, childToken);
+                ParseToken(parentToken, state, helper, childToken);
             }
 
-            if (selectedTokens != null)
+            if (helper.selectedTokens != null)
             {
-                CopyPostOperationBuildUp(parentToken, selectedTokens, this.Context);
+                CopyPostOperationBuildUp(parentToken, helper.selectedTokens);
             }
-            if (tokensToReplace != null)
+            if (helper.tokensToReplace != null)
             {
-                ReplacePostOperationBuildUp(parentToken, tokensToReplace, this.Context);
+                ReplacePostOperationBuildUp(parentToken, helper.tokensToReplace);
             }
-            if (tokensToDelete != null)
+            if (helper.tokensToDelete != null)
             {
-                DeletePostOperationBuildUp(parentToken, tokensToDelete, this.Context);
+                DeletePostOperationBuildUp(parentToken, helper.tokensToDelete);
             }
-            if (tokensToAdd != null)
+            if (helper.tokensToAdd != null)
             {
-                AddPostOperationBuildUp(parentToken, tokensToAdd);
+                AddPostOperationBuildUp(parentToken, helper.tokensToAdd);
             }
-            PostOperationsBuildUp(ref parentToken, tokenToForm);
-            if (loopProperties != null || condProps != null)
+            PostOperationsBuildUp(ref parentToken, helper.tokenToForm);
+            if (helper.loopProperties != null || helper.condProps != null)
             {
-                LoopPostOperationBuildUp(ref parentToken, condProps, loopProperties, arrayToForm, dictToForm);
+                LoopPostOperationBuildUp(ref parentToken, helper);
             }
-            if (scopeToForm != null)
+            if (helper.scopeToForm != null)
             {
-                ScopePostOperationBuildUp(ref parentToken, scopeProperties, scopeToForm);
+                ScopePostOperationBuildUp(ref parentToken, helper.scopeProperties, helper.scopeToForm);
             }
         }
 
-        private void ParseToken(ref JToken parentToken, State state,
-            ref List<JToken> selectedTokens, ref Dictionary<string, JToken> tokensToReplace, ref List<JToken> tokensToDelete,
-            ref List<string> loopProperties, ref List<string> condProps, ref JArray arrayToForm, ref JObject dictToForm,
-            ref List<string> scopeProperties, ref JObject scopeToForm,
-            ref List<JToken> tokenToForm, ref List<JToken> tokensToAdd,
-            ref bool isLoop, ref bool isBulk, ref bool isScope, JToken childToken)
+        private void ParseToken(JToken parentToken, State state, TransformHelper helper, JToken childToken)
         {
             if (childToken.Type == JTokenType.Array && (parentToken as JProperty)?.Name.Trim() != "#")
             {
@@ -188,19 +166,19 @@ namespace JUST
             else if (childToken.Type == JTokenType.Property && childToken is JProperty property && property.Name != null)
             {
                 /* For looping*/
-                isLoop = false;
+                helper.isLoop = false;
 
                 if (property.Name == "#" && property.Value.Type == JTokenType.Array && property.Value is JArray values)
                 {
-                    BulkOperations(values.Children(), state, ref selectedTokens, ref tokensToReplace, ref tokensToDelete);
-                    isBulk = true;
+                    BulkOperations(values.Children(), state, helper);
+                    helper.isBulk = true;
                 }
                 else
                 {
-                    isBulk = false;
+                    helper.isBulk = false;
                     if (ExpressionHelper.TryParseFunctionNameAndArguments(property.Name, out string functionName, out string arguments))
                     {
-                        ParsePropertyFunction(state, ref loopProperties, ref condProps, ref arrayToForm, ref dictToForm, ref scopeProperties, ref scopeToForm, ref tokenToForm, ref tokensToAdd, ref isLoop, ref isScope, childToken, property, functionName, arguments);
+                        ParsePropertyFunction(state, helper, childToken, property, functionName, arguments);
                     }
                     else if (property.Value.ToString().Trim().StartsWith("#"))
                     {
@@ -226,34 +204,34 @@ namespace JUST
                 childToken.Replace(GetToken(newValue));
             }
 
-            if (!isLoop && !isBulk && !isScope)
+            if (!helper.isLoop && !helper.isBulk && !helper.isScope)
             {
                 RecursiveEvaluate(ref childToken, state);
             }
         }
 
-        private void ParsePropertyFunction(State state, ref List<string> loopProperties, ref List<string> condProps, ref JArray arrayToForm, ref JObject dictToForm, ref List<string> scopeProperties, ref JObject scopeToForm, ref List<JToken> tokenToForm, ref List<JToken> tokensToAdd, ref bool isLoop, ref bool isScope, JToken childToken, JProperty property, string functionName, string arguments)
+        private void ParsePropertyFunction(State state, TransformHelper helper, JToken childToken, JProperty property, string functionName, string arguments)
         {
             switch (functionName)
             {
                 case "ifgroup":
-                    ConditionalGroupOperation(property.Name, arguments, state, ref condProps, ref tokenToForm, childToken);
+                    ConditionalGroupOperation(property.Name, arguments, state, helper, childToken);
                     break;
                 case "loop":
-                    LoopOperation(property.Name, arguments, state, ref loopProperties, ref arrayToForm, ref dictToForm, childToken);
-                    isLoop = true;
+                    LoopOperation(property.Name, arguments, state, helper, childToken);
+                    helper.isLoop = true;
                     break;
                 case "eval":
-                    EvalOperation(property, arguments, state, ref loopProperties, ref tokensToAdd);
+                    EvalOperation(property, arguments, state, helper);
                     break;
                 case "scope":
-                    ScopeOperation(property.Name, arguments, state, ref scopeProperties, ref scopeToForm, childToken);
-                    isScope = true;
+                    ScopeOperation(property.Name, arguments, state, helper, childToken);
+                    helper.isScope = true;
                     break;
             }
         }
 
-        private void PostOperationsBuildUp(ref JToken parentToken, List<JToken> tokenToForm)
+        private void PostOperationsBuildUp(ref JToken parentToken, IList<JToken> tokenToForm)
         {
             if (tokenToForm != null)
             {
@@ -285,7 +263,7 @@ namespace JUST
             }
         }
 
-        private static void CopyPostOperationBuildUp(JToken parentToken, List<JToken> selectedTokens, JUSTContext context)
+        private void CopyPostOperationBuildUp(JToken parentToken, IList<JToken> selectedTokens)
         {
             foreach (JToken selectedToken in selectedTokens)
             {
@@ -293,7 +271,7 @@ namespace JUST
                 {
                     JObject parent = parentToken as JObject;
                     JEnumerable<JToken> copyChildren = selectedToken.Children();
-                    if (context.IsAddOrReplacePropertiesMode())
+                    if (Context.IsAddOrReplacePropertiesMode())
                     {
                         CopyDescendants(parent, copyChildren);
                     }
@@ -344,7 +322,7 @@ namespace JUST
             }
         }
 
-        private static void AddPostOperationBuildUp(JToken parentToken, List<JToken> tokensToAdd)
+        private static void AddPostOperationBuildUp(JToken parentToken, IList<JToken> tokensToAdd)
         {
             if (tokensToAdd != null)
             {
@@ -355,39 +333,38 @@ namespace JUST
             }
         }
 
-        private static void DeletePostOperationBuildUp(JToken parentToken, List<JToken> tokensToDelete, JUSTContext context)
+        private void DeletePostOperationBuildUp(JToken parentToken, IList<JToken> tokensToDelete)
         {
 
             foreach (string selectedToken in tokensToDelete)
             {
-                JToken tokenToRemove = GetSelectableToken(parentToken, context).Select(selectedToken);
+                JToken tokenToRemove = GetSelectableToken(parentToken, Context).Select(selectedToken);
 
                 if (tokenToRemove != null)
                     tokenToRemove.Ancestors().First().Remove();
             }
-
         }
 
-        private static void ReplacePostOperationBuildUp(JToken parentToken, Dictionary<string, JToken> tokensToReplace, JUSTContext context)
+        private void ReplacePostOperationBuildUp(JToken parentToken, IDictionary<string, JToken> tokensToReplace)
         {
 
             foreach (KeyValuePair<string, JToken> tokenToReplace in tokensToReplace)
             {
-                JsonPathSelectable selectable = JsonTransformer.GetSelectableToken(parentToken, context);
+                JsonPathSelectable selectable = JsonTransformer.GetSelectableToken(parentToken, Context);
                 JToken selectedToken = selectable.Select(tokenToReplace.Key);
                 selectedToken.Replace(tokenToReplace.Value);
             }
         }
 
-        private static void LoopPostOperationBuildUp(ref JToken parentToken, List<string> condProps, List<string> loopProperties, JArray arrayToForm, JObject dictToForm)
+        private static void LoopPostOperationBuildUp(ref JToken parentToken, TransformHelper helper)
         {
-            if (loopProperties != null)
+            if (helper.loopProperties != null)
             {
                 if (parentToken is JObject obj)
                 {
-                    foreach (string propertyToDelete in loopProperties)
+                    foreach (string propertyToDelete in helper.loopProperties)
                     {
-                        if (dictToForm == null && arrayToForm == null && parentToken.Count() <= 1)
+                        if (helper.dictToForm == null && helper.arrayToForm == null && parentToken.Count() <= 1)
                         {
                             obj.Replace(JValue.CreateNull());
                         }
@@ -399,28 +376,28 @@ namespace JUST
                 }
             }
 
-            if (condProps != null)
+            if (helper.condProps != null)
             {
                 if (parentToken is JObject obj)
                 {
-                    foreach (string propertyToDelete in condProps)
+                    foreach (string propertyToDelete in helper.condProps)
                     {
                         obj.Remove(propertyToDelete);
                     }
                 }
             }
 
-            if (dictToForm != null)
+            if (helper.dictToForm != null)
             {
-                parentToken.Replace(dictToForm);
+                parentToken.Replace(helper.dictToForm);
             }
-            else if (arrayToForm != null)
+            else if (helper.arrayToForm != null)
             {
                 if (parentToken.Parent != null)
                 {
                     if (parentToken.Parent is JArray arr)
                     {
-                        foreach (var item in arrayToForm)
+                        foreach (var item in helper.arrayToForm)
                         {
                             arr.Add(item);
                         }
@@ -433,17 +410,17 @@ namespace JUST
                     }
                     else
                     {
-                        parentToken.Replace(arrayToForm);
+                        parentToken.Replace(helper.arrayToForm);
                     }
                 }
                 else
                 {
-                    parentToken = arrayToForm;
+                    parentToken = helper.arrayToForm;
                 }
             }
         }
 
-        private static void ScopePostOperationBuildUp(ref JToken parentToken, List<string> scopeProperties, JObject scopeToForm)
+        private static void ScopePostOperationBuildUp(ref JToken parentToken, IList<string> scopeProperties, JObject scopeToForm)
         {
             if (parentToken is JObject obj)
             {
@@ -466,18 +443,18 @@ namespace JUST
             }
         }
 
-        private void LoopOperation(string propertyName, string arguments, State state, ref List<string> loopProperties, ref JArray arrayToForm, ref JObject dictToForm, JToken childToken)
+        private void LoopOperation(string propertyName, string arguments, State state, TransformHelper helper, JToken childToken)
         {
             var args = ExpressionHelper.SplitArguments(arguments, Context.EscapeChar);
             var previousAlias = "root";
             args[0] = (string)ParseFunction(args[0], state);
-            _levelCounter++;
-            string alias = args.Length > 1 ? (string)ParseFunction(args[1].Trim(), state) : $"loop{_levelCounter}";
+            state.LevelCounter++;
+            string alias = args.Length > 1 ? (string)ParseFunction(args[1].Trim(), state) : $"loop{state.LevelCounter}";
 
             if (args.Length > 2)
             {
                 previousAlias = (string)ParseFunction(args[2].Trim(), state);
-                state.CurrentArrayToken.Add(new LevelKey() { Key = previousAlias, Level = _levelCounter }, Context.Input);
+                //state.CurrentArrayToken.Add(new LevelKey() { Key = previousAlias, Level = _levelCounter }, state.GetInput());
             }
             else if (state.CurrentArrayToken.Any(t => t.Key.Key == alias))
             {
@@ -524,11 +501,11 @@ namespace JUST
                 {
                     using (IEnumerator<JToken> elements = array.GetEnumerator())
                     {
-                        state.ParentArray.Add(new LevelKey { Level = _levelCounter, Key = alias}, array);
-                        
-                        if (arrayToForm == null)
+                        state.ParentArray.Add(new LevelKey { Level = state.LevelCounter, Key = alias}, array);
+
+                        if (helper.arrayToForm == null)
                         {
-                            arrayToForm = new JArray();
+                            helper.arrayToForm = new JArray();
                         }
                         if (!isDictionary)
                         {
@@ -537,46 +514,46 @@ namespace JUST
                                 JToken clonedToken = childToken.DeepClone();
                                 if (state.CurrentArrayToken.Any(a => a.Key.Key == alias))
                                 {
-                                    state.CurrentArrayToken.Remove(new LevelKey { Level = _levelCounter, Key = alias});
+                                    state.CurrentArrayToken.Remove(new LevelKey { Level = state.LevelCounter, Key = alias});
                                 }
-                                state.CurrentArrayToken.Add(new LevelKey { Level = _levelCounter, Key = alias}, elements.Current);
+                                state.CurrentArrayToken.Add(new LevelKey { Level = state.LevelCounter, Key = alias}, elements.Current);
                                 RecursiveEvaluate(ref clonedToken, state);
                                 foreach (JToken replacedProperty in clonedToken.Children())
                                 {
-                                    arrayToForm.Add(replacedProperty.Type != JTokenType.Null ? replacedProperty : new JObject());
+                                    helper.arrayToForm.Add(replacedProperty.Type != JTokenType.Null ? replacedProperty : new JObject());
                                 }
                             }
                         }
                         else
                         {
-                            dictToForm = new JObject();
+                            helper.dictToForm = new JObject();
                             while (elements.MoveNext())
                             {
                                 JToken clonedToken = childToken.DeepClone();
                                 if (state.CurrentArrayToken.Any(a => a.Key.Key == alias))
                                 {
-                                    state.CurrentArrayToken.Remove(new LevelKey { Level = _levelCounter, Key = alias});
+                                    state.CurrentArrayToken.Remove(new LevelKey { Level = state.LevelCounter, Key = alias});
                                 }
-                                state.CurrentArrayToken.Add(new LevelKey { Level = _levelCounter, Key = alias}, elements.Current);
+                                state.CurrentArrayToken.Add(new LevelKey { Level = state.LevelCounter, Key = alias}, elements.Current);
                                 RecursiveEvaluate(ref clonedToken, state);
                                 foreach (JToken replacedProperty in clonedToken.Children().Select(t => t.First))
                                 {
-                                    dictToForm.Add(replacedProperty);
+                                    helper.dictToForm.Add(replacedProperty);
                                 }
                             }
                         }
 
-                        state.ParentArray.Remove(new LevelKey { Level = _levelCounter, Key = alias});
-                        state.CurrentArrayToken.Remove(new LevelKey { Level = _levelCounter, Key = alias});
+                        state.ParentArray.Remove(new LevelKey { Level = state.LevelCounter, Key = alias});
+                        state.CurrentArrayToken.Remove(new LevelKey { Level = state.LevelCounter, Key = alias});
                     }
                 }
             }
 
-            if (loopProperties == null)
-                loopProperties = new List<string>();
+            if (helper.loopProperties == null)
+                helper.loopProperties = new List<string>();
 
-            loopProperties.Add(propertyName);
-            _levelCounter--;
+            helper.loopProperties.Add(propertyName);
+            state.LevelCounter--;
         }
 
         private bool IsArray(JToken arrayToken, string strArrayToken, State state, string alias)
@@ -584,13 +561,13 @@ namespace JUST
             return typeof(T) == typeof(JsonPathSelectable) && arrayToken.Type != JTokenType.Array && (Regex.IsMatch(strArrayToken ?? string.Empty, "\\[.+\\]$") || (state.CurrentArrayToken != null && state.CurrentArrayToken.Any(a => a.Key.Key == alias) && state.CurrentArrayToken.Single(a => a.Key.Key == alias).Value != null && Regex.IsMatch(state.CurrentArrayToken.Single(a => a.Key.Key == alias).Value.Value<string>(), "\\[.+\\]$")));
         }
 
-        private void ScopeOperation(string propertyName, string arguments, State state, ref List<string> scopeProperties, ref JObject scopeToForm, JToken childToken)
+        private void ScopeOperation(string propertyName, string arguments, State state, TransformHelper helper, JToken childToken)
         {
             var args = ExpressionHelper.SplitArguments(arguments, Context.EscapeChar);
             var previousAlias = "root";
             args[0] = (string)ParseFunction(args[0], state);
-            _levelCounter++;
-            string alias = args.Length > 1 ? (string)ParseFunction(args[1].Trim(), state) : $"scope{_levelCounter}";
+            state.LevelCounter++;
+            string alias = args.Length > 1 ? (string)ParseFunction(args[1].Trim(), state) : $"scope{state.LevelCounter}";
 
             if (args.Length > 2)
             {
@@ -610,28 +587,28 @@ namespace JUST
             JToken clonedToken = childToken.DeepClone();
             if (state.CurrentScopeToken.Any(s => s.Key.Key == alias))
             {
-                state.CurrentScopeToken.Remove(new LevelKey {Level = _levelCounter, Key = alias});
+                state.CurrentScopeToken.Remove(new LevelKey {Level = state.LevelCounter, Key = alias});
             }
-            state.CurrentScopeToken.Add(new LevelKey {Level = _levelCounter, Key = alias}, scopeToken);
+            state.CurrentScopeToken.Add(new LevelKey {Level = state.LevelCounter, Key = alias}, scopeToken);
             RecursiveEvaluate(ref clonedToken, state);
-            scopeToForm = clonedToken.Children().First().Value<JObject>();
+            helper.scopeToForm = clonedToken.Children().First().Value<JObject>();
             
-            state.CurrentScopeToken.Remove(new LevelKey {Level = _levelCounter, Key = alias});
+            state.CurrentScopeToken.Remove(new LevelKey {Level = state.LevelCounter, Key = alias});
 
-            if (scopeProperties == null)
-                scopeProperties = new List<string>();
+            if (helper.scopeProperties == null)
+                helper.scopeProperties = new List<string>();
 
-            scopeProperties.Add(propertyName);
-            _levelCounter--;
+            helper.scopeProperties.Add(propertyName);
+            state.LevelCounter--;
         }
 
-        private void ConditionalGroupOperation(string propertyName, string arguments, State state, ref List<string> condProps, ref List<JToken> tokenToForm, JToken childToken)
+        private void ConditionalGroupOperation(string propertyName, string arguments, State state, TransformHelper helper, JToken childToken)
         {
             object functionResult = ParseFunction(arguments, state);
             bool result;
             try
             {
-                result = (bool)ReflectionHelper.GetTypedValue(typeof(bool), functionResult, Context.EvaluationMode);
+                result = (bool)ReflectionHelper.GetTypedValue(typeof(bool), functionResult, Context.IsStrictMode());
             }
             catch
             {
@@ -641,36 +618,36 @@ namespace JUST
 
             if (result)
             {
-                if (condProps == null)
-                    condProps = new List<string>();
+                if (helper.condProps == null)
+                    helper.condProps = new List<string>();
 
-                condProps.Add(propertyName);
+                helper.condProps.Add(propertyName);
 
                 RecursiveEvaluate(ref childToken, state);
 
-                if (tokenToForm == null)
+                if (helper.tokenToForm == null)
                 {
-                    tokenToForm = new List<JToken>();
+                    helper.tokenToForm = new List<JToken>();
                 }
 
                 foreach (JToken grandChildToken in childToken.Children())
                 {
-                    tokenToForm.Add(grandChildToken.DeepClone());
+                    helper.tokenToForm.Add(grandChildToken.DeepClone());
                 }
             }
             else
             {
-                if (condProps == null)
+                if (helper.condProps == null)
                 {
-                    condProps = new List<string>();
+                    helper.condProps = new List<string>();
                 }
 
-                condProps.Add(propertyName);
+                helper.condProps.Add(propertyName);
                 childToken.First.Replace(JToken.Parse("{}"));
             }
         }
 
-        private void EvalOperation(JProperty property, string arguments, State state, ref List<string> loopProperties, ref List<JToken> tokensToAdd)
+        private void EvalOperation(JProperty property, string arguments, State state, TransformHelper helper)
         {
             object functionResult = ParseFunction(arguments, state);
 
@@ -688,19 +665,19 @@ namespace JUST
 
             JProperty clonedProperty = new JProperty(functionResult.ToString(), val);
 
-            if (loopProperties == null)
-                loopProperties = new List<string>();
+            if (helper.loopProperties == null)
+                helper.loopProperties = new List<string>();
 
-            loopProperties.Add(property.Name);
+            helper.loopProperties.Add(property.Name);
 
-            if (tokensToAdd == null)
+            if (helper.tokensToAdd == null)
             {
-                tokensToAdd = new List<JToken>();
+                helper.tokensToAdd = new List<JToken>();
             }
-            tokensToAdd.Add(clonedProperty);
+            helper.tokensToAdd.Add(clonedProperty);
         }
 
-        private void BulkOperations(JEnumerable<JToken> arrayValues, State state, ref List<JToken> selectedTokens, ref Dictionary<string, JToken> tokensToReplace, ref List<JToken> tokensToDelete)
+        private void BulkOperations(JEnumerable<JToken> arrayValues, State state, TransformHelper helper)
         {
             foreach (JToken arrayValue in arrayValues)
             {
@@ -710,24 +687,24 @@ namespace JUST
                 {
                     if (functionName == "copy")
                     {
-                        if (selectedTokens == null)
-                            selectedTokens = new List<JToken>();
-                        selectedTokens.Add(Copy(arguments, state));
+                        if (helper.selectedTokens == null)
+                            helper.selectedTokens = new List<JToken>();
+                        helper.selectedTokens.Add(Copy(arguments, state));
                     }
                     else if (functionName == "replace")
                     {
-                        if (tokensToReplace == null)
-                            tokensToReplace = new Dictionary<string, JToken>();
+                        if (helper.tokensToReplace == null)
+                            helper.tokensToReplace = new Dictionary<string, JToken>();
 
                         var replaceResult = Replace(arguments, state);
-                        tokensToReplace.Add(replaceResult.Key, replaceResult.Value);
+                        helper.tokensToReplace.Add(replaceResult.Key, replaceResult.Value);
                     }
                     else if (functionName == "delete")
                     {
-                        if (tokensToDelete == null)
-                            tokensToDelete = new List<JToken>();
+                        if (helper.tokensToDelete == null)
+                            helper.tokensToDelete = new List<JToken>();
 
-                        tokensToDelete.Add(Delete(arguments, state));
+                        helper.tokensToDelete.Add(Delete(arguments, state));
                     }
                 }
             }
@@ -836,7 +813,7 @@ namespace JUST
                     throw new ArgumentException($"Unknown loop alias: '{argumentArr[1]}'");
                 }
             }
-            JToken input = alias != null ? state.CurrentArrayToken.Single(a => a.Key.Key == alias).Value : state.CurrentArrayToken.Last().Value ?? Context.Input;
+            JToken input = alias != null ? state.CurrentArrayToken.Single(a => a.Key.Key == alias).Value : state.CurrentArrayToken.Last().Value ?? state.GetInput();
             JToken selectedToken = GetSelectableToken(input, Context).Select(jsonPath);
             return selectedToken;
         }
@@ -901,8 +878,7 @@ namespace JUST
                         output = LookInTransformed(output, arguments[i], state);
                         listParameters.Add(output);
                     }
-                    listParameters.Add(Context);
-
+                    
                     var convertParameters = true;
                     if (new[] { "concat", "xconcat", "currentproperty" }.Contains(functionName))
                     {
@@ -917,13 +893,14 @@ namespace JUST
             catch (Exception ex)
             {
                 throw new Exception("Error while calling function : " + functionString + " - " + ex.Message, ex);
+                // throw;
             }
         }
 
         private object ParseApplyOver(IList<object> listParameters, State state)
         {
             object output;
-            JToken tmpContext = Context.Input, contextInput = Context.Input;
+            JToken tmpContext = state.GetInput(), contextInput = state.GetInput();
             if (state.ParentArray.Any())
             {
                 var alias = ParseLoopAlias(listParameters, 3, state.ParentArray.Last().Key.Key);
@@ -931,7 +908,7 @@ namespace JUST
             }
 
             var input = JToken.Parse(Transform(listParameters.ElementAt(0).ToString(), contextInput.ToString()));
-            Context.Input = input;
+            //Context.Input = input;
             
             IDictionary<LevelKey, JToken> tmpArray = new Dictionary<LevelKey, JToken>(state.CurrentArrayToken);
             IDictionary<LevelKey, JToken> tmpScope = new Dictionary<LevelKey, JToken>(state.CurrentScopeToken);
@@ -956,7 +933,7 @@ namespace JUST
             {
                 output = ParseFunction(listParameters.ElementAt(1).ToString().Trim().Trim('\''), state);
             }
-            Context.Input = tmpContext;
+            // Context.Input = tmpContext;
             
             state.CurrentArrayToken.Clear();
             foreach (KeyValuePair<LevelKey, JToken> item in tmpArray)
@@ -975,7 +952,7 @@ namespace JUST
         private string ParseLoopAlias(IList<object> listParameters, int index, string defaultValue)
         {
             string alias;
-            if (listParameters != null && listParameters.Count > index)
+            if (listParameters != null && listParameters.Count >= index)
             {
                 alias = (listParameters[index - 1] as string).Trim();
                 listParameters.RemoveAt(index - 1);
@@ -1017,7 +994,7 @@ namespace JUST
 
         private object GetFunctionOutput(string functionName, IList<object> listParameters, bool convertParameters, State state)
         {
-            object output = null;
+            object output;
             if (new[] { "currentvalue", "currentindex", "lastindex", "lastvalue" }.Contains(functionName))
             {
                 var alias = ParseLoopAlias(listParameters, 1, state.ParentArray.Last().Key.Key);
@@ -1030,7 +1007,9 @@ namespace JUST
                     null,
                     "JUST.Transformer`1",
                     functionName,
-                    new[] { state.ParentArray.Single(p => p.Key.Key == alias).Value, state.CurrentArrayToken.Single(p => p.Key.Key == alias).Value }.Concat(listParameters.ToArray()).ToArray(),
+                    new[] { state.ParentArray.Single(p => p.Key.Key == alias).Value, state.CurrentArrayToken.Single(p => p.Key.Key == alias).Value }
+                        .Concat(listParameters.ToArray()
+                        .Concat(new object[] { Context })).ToArray(),
                     convertParameters,
                     Context);
             }
@@ -1042,14 +1021,19 @@ namespace JUST
                     convertParameters, Context);
             }
             else if (functionName == "customfunction")
+            {
+                listParameters.Add(state.CurrentScopeToken.Last().Value);
                 output = CallCustomFunction(listParameters.ToArray());
+            }
             else if (Context.IsRegisteredCustomFunction(functionName))
             {
                 var methodInfo = Context.GetCustomMethod(functionName);
-                output = ReflectionHelper.InvokeCustomMethod<T>(methodInfo, listParameters.ToArray(), convertParameters, Context.EvaluationMode);
+                listParameters.Add(state.CurrentScopeToken.Last().Value);
+                output = ReflectionHelper.InvokeCustomMethod<T>(methodInfo, listParameters.ToArray(), convertParameters, Context);
             }
             else if (Regex.IsMatch(functionName, ReflectionHelper.EXTERNAL_ASSEMBLY_REGEX))
             {
+                listParameters.Add(state.CurrentScopeToken.Last().Value);
                 output = ReflectionHelper.CallExternalAssembly<T>(functionName, listParameters.ToArray(), Context);
             }
             else if (new[] { "xconcat", "xadd",
@@ -1057,7 +1041,7 @@ namespace JUST
                 "stringcontains", "stringequals"}.Contains(functionName))
             {
                 object[] oParams = new object[1];
-                oParams[0] = listParameters.ToArray();
+                oParams[0] = listParameters.Concat(new object[] { Context }).ToArray();
                 output = ReflectionHelper.Caller<T>(null, "JUST.Transformer`1", functionName, oParams, convertParameters, Context);
             }
             else if (functionName == "applyover")
@@ -1066,33 +1050,36 @@ namespace JUST
             }
             else
             {
-                var input = ((JUSTContext)listParameters.Last()).Input;
+                var input = state.GetAliasToken(state.GetHigherAlias()); //((JUSTContext)listParameters.Last()).Input;
                 if (input != state.Transformer)
                 {
                     if (functionName != "valueof")
                     {
-                        ((JUSTContext)listParameters.Last()).Input = state.CurrentArrayToken.Last().Value;
+                        //((JUSTContext)listParameters.Last()).Input = state.CurrentArrayToken.Last().Value;
+                        listParameters.Add(state.CurrentArrayToken.Last().Value);
+                    }
+                    else if (listParameters.Count >= 2)
+                    {
+                        //((JUSTContext)listParameters.Last()).Input = state.CurrentScopeToken.Single(p => p.Key.Key == listParameters[1].ToString()).Value;
+                        listParameters.Add(state.CurrentScopeToken.Single(p => p.Key.Key == listParameters[1].ToString()).Value);
+                        listParameters.Remove(listParameters.ElementAt(listParameters.Count - 2));
                     }
                     else
                     {
-                        if (functionName == "valueof" && listParameters.Count > 2)
-                        {
-                            ((JUSTContext)listParameters.Last()).Input = state.CurrentScopeToken.Single(p => p.Key.Key == listParameters[1].ToString()).Value;
-                            listParameters.Remove(listParameters.ElementAt(listParameters.Count - 2));
-                        }
-                        else
-                        {
-                            ((JUSTContext)listParameters.Last()).Input = state.CurrentScopeToken.Last().Value;
-                        }
+                        //((JUSTContext)listParameters.Last()).Input = state.CurrentScopeToken.Last().Value;
+                        listParameters.Add(state.CurrentScopeToken.Last().Value);
                     }
                 }
+                else
+                {
+                    //((JUSTContext)listParameters.Last()).Input = state.CurrentScopeToken.Last().Value;
+                    listParameters.Add(state.CurrentScopeToken.Last().Value);
+                }
+
+                //listParameters.Add(state.GetInput());
+                listParameters.Add(Context);
                 
                 output = ReflectionHelper.Caller<T>(null, "JUST.Transformer`1", functionName, listParameters.ToArray(), convertParameters, Context);
-                
-                if (input != state.Transformer)
-                {
-                    ((JUSTContext)listParameters.Last()).Input = input;
-                }
             }
             return output;
         }
@@ -1101,15 +1088,19 @@ namespace JUST
         {
             if (output == null && Context.IsLookInTransformed())
             {
-                JToken tmpContext = Context.Input;
-                Context.Input = state.Transformer.Root;
+                state.LevelCounter++;
+                state.CurrentScopeToken.Add(new LevelKey { Key = $"transformed{state.LevelCounter}", Level = state.LevelCounter }, state.Transformer.Root);
+                //JToken tmpContext = state.GetInput(); //Context.Input;
+                //Context.Input = state.Transformer.Root;
                 output = ParseFunction(propVal, state);
-                Context.Input = tmpContext;
+                //Context.Input = tmpContext;
+                state.CurrentScopeToken.Remove(state.CurrentScopeToken.Single(s => s.Key.Key == $"transformed{state.LevelCounter}"));
+                state.LevelCounter--;
             }
             return output;
         }
 
-            private object CallCustomFunction(object[] parameters)
+        private object CallCustomFunction(object[] parameters)
         {
             object[] customParameters = new object[parameters.Length - 3];
             string functionString = string.Empty;
