@@ -133,6 +133,11 @@ namespace JUST
             _customFunctions.Add(methodAlias ?? methodName, methodInfo);
         }
 
+        public void RegisterCustomFunction(string methodAlias, MethodInfo methodInfo)
+        {
+            _customFunctions.Add(methodAlias, methodInfo);
+        }
+
         public void UnregisterCustomFunction(string aliasOrName)
         {
             _customFunctions.Remove(aliasOrName);
